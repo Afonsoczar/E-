@@ -18,6 +18,9 @@ const App: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const searchInputRef = useRef<HTMLInputElement>(null);
+  
+  // Abort controller to cancel stale requests
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   // Settings & API State
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -87,26 +90,43 @@ const App: React.FC = () => {
         return;
       }
       
+      // Cancel previous request if exists
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      // Create new controller
+      const newController = new AbortController();
+      abortControllerRef.current = newController;
+
       setIsLoading(true);
       setErrorMsg('');
+      
       try {
         const results = await searchSefazProducts(
             term, 
             apiConfig.apiToken, 
             apiConfig.apiUrl, 
             apiConfig.enableCorsProxy,
-            apiConfig.proxyProvider
+            apiConfig.proxyProvider,
+            newController.signal
         );
         // Sort by price ascending
         const sorted = [...results].sort((a, b) => a.price - b.price);
         setFilteredProducts(sorted);
         if (results.length === 0) setErrorMsg("Nenhum produto encontrado. Tente um termo mais simples.");
       } catch (err: any) {
+        if (err.name === 'AbortError') {
+            console.log("Search aborted");
+            return; // Don't update UI state for aborted requests
+        }
         console.error(err);
         setErrorMsg(err.message || "Erro ao conectar na API.");
         setFilteredProducts([]);
       } finally {
-        setIsLoading(false);
+        // Only turn off loading if this is still the active request
+        if (abortControllerRef.current === newController) {
+             setIsLoading(false);
+        }
       }
     } else {
       // Mock Search

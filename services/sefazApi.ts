@@ -25,7 +25,8 @@ export const searchSefazProducts = async (
   token: string, 
   baseUrl: string = DEFAULT_API_URL,
   useCorsProxy: boolean = false,
-  proxyProvider: 'corsproxy' | 'thingproxy' = 'corsproxy'
+  proxyProvider: 'corsproxy' | 'thingproxy' = 'corsproxy',
+  signal?: AbortSignal
 ): Promise<Product[]> => {
   try {
     // Validation per API Error: "Descrição do produto deve conter de 3 a 50 caracteres."
@@ -36,11 +37,13 @@ export const searchSefazProducts = async (
     const cleanQuery = normalizeQuery(query);
     const cacheKey = `${cleanQuery}-${baseUrl}`;
 
-    // 1. Check Cache
-    const cachedEntry = searchCache.get(cacheKey);
-    if (cachedEntry && (Date.now() - cachedEntry.timestamp < CACHE_TTL)) {
-      console.log("Serving from cache:", cleanQuery);
-      return cachedEntry.data;
+    // 1. Check Cache (Only if not aborted)
+    if (!signal?.aborted) {
+        const cachedEntry = searchCache.get(cacheKey);
+        if (cachedEntry && (Date.now() - cachedEntry.timestamp < CACHE_TTL)) {
+            console.log("Serving from cache:", cleanQuery);
+            return cachedEntry.data;
+        }
     }
 
     // Aggressively remove all whitespace/newlines from token to prevent paste errors
@@ -67,15 +70,11 @@ export const searchSefazProducts = async (
 
     // Proxy Configuration
     if (useCorsProxy) {
-        // Cache Busting: Add a timestamp to the URL to prevent the proxy from serving cached error responses
-        const timestamp = Date.now();
-        const separator = finalUrl.includes('?') ? '&' : '?';
-        const urlWithTimestamp = `${finalUrl}${separator}t=${timestamp}`;
-
         if (proxyProvider === 'thingproxy') {
-            finalUrl = `https://thingproxy.freeboard.io/fetch/${urlWithTimestamp}`;
+            finalUrl = `https://thingproxy.freeboard.io/fetch/${baseUrl}`;
         } else {
-            finalUrl = `https://corsproxy.io/?${encodeURIComponent(urlWithTimestamp)}`;
+            // corsproxy.io simply takes the url as a param
+            finalUrl = `https://corsproxy.io/?${encodeURIComponent(baseUrl)}`;
         }
     }
     
@@ -83,11 +82,14 @@ export const searchSefazProducts = async (
 
     const response = await fetch(finalUrl, {
       method: 'POST',
+      signal: signal, // Connect the AbortController
       headers: {
         'Content-Type': 'application/json; charset=utf-8',
         'AppToken': cleanToken, // Header strictly per Page 5 of PDF
         'app-token': cleanToken, // Redundant lowercase header
-        'Accept': 'application/json' 
+        'Accept': 'application/json',
+        'Cache-Control': 'no-store, no-cache, must-revalidate', // Force fresh request
+        'Pragma': 'no-cache'
       },
       body: JSON.stringify(requestBody)
     });
@@ -149,6 +151,9 @@ export const searchSefazProducts = async (
     return parsedResults;
 
   } catch (error: any) {
+    if (error.name === 'AbortError') {
+        throw error; // Allow component to handle abort
+    }
     console.error("Failed to fetch from SEFAZ:", error);
     
     if (error.name === 'TypeError' && error.message === 'Failed to fetch') {
